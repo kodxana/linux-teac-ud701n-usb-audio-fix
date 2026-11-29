@@ -1,5 +1,7 @@
 # TEAC UD-701N Linux USB audio PCM/DSD mode fix
 
+> **Linux 7.3.6 / CachyOS:** see the [dedicated `linux-7.3` branch](https://github.com/kodxana/linux-teac-ud701n-usb-audio-fix/tree/linux-7.3) for the two-patch PCM/DSD fix and Arch build notes. This `main` branch retains the original Linux 6.12 / UmbrelOS instructions.
+
 **Experimental Linux `snd-usb-audio` patch, tested on a TEAC UD-701N (`0644:806b`).**
 
 On Debian kernel `6.12.113+deb13-amd64`, requesting **32-bit PCM (`S32_LE`)** over USB incorrectly selected the DAC's **native DSD mode**. The DAC displayed DSD 3.0M and produced noise. The same USB alternate setting advertises both `S32_LE` and `DSD_U32_BE`.
