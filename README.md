@@ -1,75 +1,65 @@
-# TEAC UD-701N Linux USB audio PCM/DSD mode fix
+# TEAC UD-701N Linux 7.3 USB audio fixes
 
-**Experimental Linux `snd-usb-audio` patch, tested on a TEAC UD-701N (`0644:806b`).**
+**Experimental two-patch series for Linux 7.3.6, based on CachyOS `cachyos-7.3.6-1`.** The original Debian 6.12 fix and UmbrelOS documentation remain on [main](https://github.com/kodxana/linux-teac-ud701n-usb-audio-fix/tree/main).
 
-On Debian kernel `6.12.113+deb13-amd64`, requesting **32-bit PCM (`S32_LE`)** over USB incorrectly selected the DAC's **native DSD mode**. The DAC displayed DSD 3.0M and produced noise. The same USB alternate setting advertises both `S32_LE` and `DSD_U32_BE`.
+Device: TEAC UD-701N, USB ID `0644:806b`. Test platform: MINISFORUM UM890 Pro (AMD Ryzen 9 8945HS / Zen 4), Arch Linux, custom kernel `7.3.6-1-audio-rt`.
 
-The driver's `snd_usb_select_mode_quirk()` checks the *formats supported by the alternate setting*, not the *format selected for playback*. The [patch](patches/linux-6.12-teac-ud701n.patch) passes `ep->cur_format` to the mode selection helper and uses it to distinguish PCM from native DSD.
+## Why two patches?
 
-> **Experimental, kernel-version-specific.** No prebuilt kernel modules are distributed. Do not install the patch blindly on a different kernel. USB audio errors can result in **very loud digital noise**; mute your amp/headphones before testing.
+1. [Use the selected PCM format for the USB mode switch](patches/linux-7.3.6-01-teac-mode-switch.patch). The ITF USB DSD DAC quirk selects DSD based on the alternate setting's advertised format mask, not the format selected for playback. Pass `ep->cur_format` to `snd_usb_select_mode_quirk()` and select native DSD only when it equals `SNDRV_PCM_FORMAT_DSD_U32_BE`. This ports the existing 6.12 fix; it modifies the shared ITF quirk, not only this TEAC device.
+2. [Preserve 32-bit PCM for the TEAC](patches/linux-7.3.6-02-teac-restore-s32le.patch). The newer USB audio parser removes PCM formats from native-DSD alternate settings. The UD-701N uses the same alternate setting for native DSD and 32-bit PCM, with a vendor mode switch. Preserve the originally detected `S32_LE` bit for USB ID `0644:806b` without changing other DACs. Apply both patches in order.
 
-## Evidence
+Source: [CachyOS 7.3.6 tree](https://github.com/CachyOS/linux/tree/cachyos-7.3.6-1/sound/usb). These patch hunks were reconstructed from that source and the locally tested modifications, not copied from the test host. Other kernel versions may need adaptation.
 
-| Test | Stock driver | Patched driver |
-| --- | --- | --- |
-| PCM 24-bit / 96 kHz (`S24_3LE`) | Clean, PCM mode | Clean |
-| PCM 32-bit / 96 kHz (`S32_LE`) | Noise; DAC shows DSD | Clean; DAC shows PCM 96 kHz |
-| PCM 32-bit / 192 kHz (`S32_LE`) | Not validated | Clean; DAC shows PCM 192 kHz |
-| Native stereo DSD512 (`DSD_U32_BE`) | Not fully validated | Correct DSD mode command; clean audio in MPD |
-| PCM ↔ DSD transitions | Not fully validated | Some transitions tested; not a full regression suite |
+## Test results (2026-11-28)
 
-Observed vendor control transfers on USB bus 1 for TEAC `0644:806b`:
-- **Stock, 32-bit PCM:** `41 00 0001 0001 0000` (mode value 1, DSD).
-- **Patched, 32-bit PCM:** `41 00 0000 0001 0000` (mode value 0, PCM).
-- **Patched, native DSD512:** `41 00 0001 0001 0000` (mode value 1, DSD).
+| Test | Result |
+| --- | --- |
+| Custom 7.3.6 RT kernel boots, SSH available | Pass |
+| First patch only: S24_3LE / 96 kHz | DAC displays PCM 96 kHz |
+| First patch only: S32_LE / 96 kHz | ALSA rejects format; altset 3 only exposes DSD_U32_BE |
+| Both patches: S32_LE / 96 kHz, digital silence | Tester reports DAC displays PCM 96 kHz |
+| Native DSD playback on 7.3.6 | Not yet verified |
+| Full PCM/DSD transitions and sample-rate suite | Pending |
+| Other DACs / vanilla Linux 7.3.x | Not tested |
 
-Test system: MINISFORUM UM890 Pro; UmbrelOS on Debian 13; Linux `6.12.113+deb13-amd64`; latest TEAC firmware as reported by tester. **A DSF header check confirmed the test recording was actually stereo DSD512 at 22.5792 MHz**, despite an earlier misleading FFprobe display. The testing included MPD 0.24.4 and ALSA `speaker-test`.
+The 96 kHz test verifies mode selection and the DAC display, not analog bit-perfect output or full playback stability. Earlier 6.12 native DSD512 results do not establish DSD playback on 7.3.6.
 
-This is a **targeted mode-selection fix**. It does not guarantee every PCM/DSD sample rate, every USB host, or every player is stable. An unrelated USB clock error and an MPD configuration retry loop were observed during experimentation.
+## Apply and build
 
-## Build (on a matching Debian kernel)
+Keep a working LTS kernel installed. Mute/disconnect your amplifier or headphones before testing: incorrect PCM/DSD switching can produce loud digital noise.
 
-1. Obtain the **exact matching Linux source** and headers for your running kernel. The patch was applied to Debian Linux 6.12.113-1 source.
-2. From the source root, apply `patch -p1 < /path/to/linux-6.12-teac-ud701n.patch`.
-3. Run:
+Obtain the matching kernel source and use your distribution's kernel build procedure. For Arch/CachyOS, see [build notes](docs/cachyos-7.3.md).
 
-```bash
-make -C "/lib/modules/$(uname -r)/build" M="$PWD/sound/usb" -j2 modules
-/usr/sbin/modinfo -F vermagic sound/usb/snd-usb-audio.ko
-```
-
-The generated module must match the running kernel's ABI and dependency symbols. If the build fails, do not load it.
-
-## Controlled testing
-
-On a test host, stop audio services, disconnect the DAC, unload the stock driver with `sudo /usr/sbin/modprobe -r snd_usb_audio` (never force it), ensure dependencies including `mc` and `snd_usbmidi_lib` are loaded, and load the built module using `insmod /path/to/snd-usb-audio.ko`. Reconnect the DAC and test at muted/low volume.
+From the prepared kernel source root:
 
 ```bash
-sudo speaker-test -D hw:CARD=UD701N,DEV=0 -c 2 -r 96000 -F S32_LE -t sine -l 1
-sudo speaker-test -D hw:CARD=UD701N,DEV=0 -c 2 -r 192000 -F S32_LE -t sine -l 1
+PATCH_DIR=/absolute/path/to/linux-teac-ud701n-usb-audio-fix/patches
+patch --dry-run --fuzz=0 -p1 < "$PATCH_DIR/linux-7.3.6-01-teac-mode-switch.patch" &&
+patch --fuzz=0 -p1 < "$PATCH_DIR/linux-7.3.6-01-teac-mode-switch.patch" &&
+patch --dry-run --fuzz=0 -p1 < "$PATCH_DIR/linux-7.3.6-02-teac-restore-s32le.patch" &&
+patch --fuzz=0 -p1 < "$PATCH_DIR/linux-7.3.6-02-teac-restore-s32le.patch"
 ```
 
-Verify the TEAC displays **PCM**, not DSD. For native DSD testing, use a native DSD-capable player and inspect `/proc/asound/card*/pcm*p/sub*/hw_params`; DoP is not the same as native DSD. Do not confuse the ALSA DSD word/frame rate with the DSD bit clock: `DSD_U32_BE` at 705600 frames/s represents DSD512 at 22.5792 MHz.
+Stop if any command fails. Do not reuse the 6.12 UmbrelOS deployment script for this build without adaptation.
 
-## UmbrelOS persistence
-
-UmbrelOS restores system files at reboot, so copying the module to `/lib/modules` manually is **not persistent**. The tested platform exposed `/opt/umbrel-custom-hooks/run-pre-start` which executes the persistent `/home/umbrel/umbrel/custom-hooks/pre-start` before `umbrel.service`. The stock module was registered ~6 seconds into boot, and the hook ran ~18 seconds into boot. That means **restoring the module alone is not enough**: the already-loaded module must be safely replaced *before audio apps start*.
-
-See [UmbrelOS deployment notes](docs/umbrelos.md). We deliberately do not provide a universal unattended auto-swap installer: kernel changes and device consumers vary. The hook must skip on kernel mismatch, missing build, other bound USB audio devices, and busy audio devices. Never force module removal.
-
-## Rollback
-
-For a temporary replacement, unplug the DAC, stop audio apps, and run:
+## Verify
 
 ```bash
-sudo /usr/sbin/modprobe -r snd_usb_audio
-sudo /usr/sbin/modprobe snd_usb_audio
+uname -r
+modinfo -n snd_usb_audio
+aplay -l
+cat /proc/asound/UD701N/stream0
 ```
 
-The second command loads whatever module currently has priority on disk. To restore stock selection, **first** remove the patched `updates/teac/snd-usb-audio.ko` override (if installed) and run `sudo /usr/sbin/depmod -a`; then reload or reboot. On UmbrelOS, a persistent pre-start hook must also be disabled, or it will reinstall the override at boot.
+Altset 3 should advertise both `S32_LE` and `DSD_U32_BE`. With the amplifier muted:
 
-## Upstreaming
+```bash
+sudo aplay -D hw:CARD=UD701N,DEV=0 -t raw -f S32_LE -c 2 -r 96000 -d 10 /dev/zero
+```
 
-This patch is a candidate for upstream review by the Linux ALSA USB audio maintainers. It has been built and tested with one TEAC UD-701N, but it has **not** undergone upstream review or broad hardware regression testing.
+The DAC should indicate PCM 96 kHz, not DSD 3.0M. Verify actual PCM and native DSD recordings using an appropriate player at safe volume. During playback, inspect `/proc/asound/UD701N/pcm0p/sub0/hw_params`; `DSD_U32_BE` confirms native DSD transport. Check PCM → DSD → PCM transitions, kernel logs and underruns. Do not use all-zero raw data as native DSD test material.
 
-Linux-derived patch content follows the licensing terms of the applicable Linux kernel source. No official TEAC or Linux endorsement is implied.
+## Scope and licensing
+
+These are experimental, version-specific Linux driver patches, not an official TEAC fix. No prebuilt modules or kernels are distributed. Linux-derived patch content follows the applicable Linux kernel licensing terms. No upstream acceptance or broad regression testing is claimed.

@@ -1,0 +1,18 @@
+--- a/sound/usb/format.c
++++ b/sound/usb/format.c
+@@ -156,8 +156,13 @@
+ 	}
+ 
+ 	dsd_formats |= snd_usb_interface_dsd_format_quirks(chip, fp, sample_bytes);
+-	if (dsd_formats && !fp->dsd_dop)
+-		pcm_formats = dsd_formats;
++	if (dsd_formats && !fp->dsd_dop) {
++		/* TEAC UD-701N supports PCM and native DSD on one altset. */
++		if (chip->usb_id == USB_ID(0x0644, 0x806b))
++			dsd_formats |= pcm_formats & SNDRV_PCM_FMTBIT_S32_LE;
++
++		pcm_formats = dsd_formats;
++	}
+ 
+ 	return pcm_formats;
+ }
